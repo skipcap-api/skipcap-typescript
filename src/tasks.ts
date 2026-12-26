@@ -1,0 +1,237 @@
+import { integer } from "./args.js";
+
+/** Exactly one of the three image sources. */
+export type ImageSource =
+  | { image: Uint8Array; imagePath?: never; imageBase64?: never }
+  | { imagePath: string; image?: never; imageBase64?: never }
+  | { imageBase64: string; image?: never; imagePath?: never };
+
+export interface TextHints {
+  /** The answer is case-sensitive. */
+  caseSensitive?: boolean;
+  /**
+   * 0 any characters, 1 digits only, 2 letters only, 3 only digits or only
+   * letters, 4 both digits and letters.
+   */
+  numeric?: 0 | 1 | 2 | 3 | 4;
+  /** The answer may have several words. */
+  phrase?: boolean;
+  /** The CAPTCHA is a math expression; the answer is its result. */
+  calc?: boolean;
+  /** Extra instruction, up to 140 characters. */
+  instructions?: string;
+  /** Language of the CAPTCHA, such as "en". */
+  language?: string;
+}
+
+export type ImageParams = ImageSource & TextHints;
+
+export interface TextParams extends TextHints {
+  /** The question to answer. */
+  text: string;
+}
+
+export type GridParams = ImageSource & {
+  /** What to select, such as "Select all images with a bus". */
+  instructions: string;
+  rows?: number;
+  cols?: number;
+  language?: string;
+};
+
+export const PROXY_TYPES = ["http", "https", "socks4", "socks5"] as const;
+
+/**
+ * Proxy to solve the task through. Not the proxy of the SDK itself: pass a
+ * custom fetch for that. Login and password come together or not at all.
+ */
+export type TaskProxy = {
+  type: (typeof PROXY_TYPES)[number];
+  host: string;
+  /** 1 to 65535. */
+  port: number;
+} & ({ login: string; password: string } | { login?: never; password?: never });
+
+export interface RecaptchaV2Params {
+  siteKey: string;
+  pageUrl: string;
+  taskProxy?: TaskProxy;
+}
+
+export interface RecaptchaV3Params {
+  siteKey: string;
+  pageUrl: string;
+  /** The action passed to grecaptcha.execute. */
+  action: string;
+}
+
+export interface TurnstileParams {
+  siteKey: string;
+  pageUrl: string;
+  action?: string;
+  /** cData of the widget. */
+  data?: string;
+  /** chlPageData of a Cloudflare challenge page. */
+  pageData?: string;
+  /** Optional. Does not change the User-Agent the token is obtained with; use `solution.userAgent` from the answer if you need a matching one. */
+  userAgent?: string;
+  taskProxy?: TaskProxy;
+}
+
+export type Task =
+  | ({ type: "image" } & ImageParams)
+  | ({ type: "text" } & TextParams)
+  | ({ type: "grid" } & GridParams)
+  | ({ type: "recaptcha_v2" } & RecaptchaV2Params)
+  | ({ type: "recaptcha_v3" } & RecaptchaV3Params)
+  | ({ type: "turnstile" } & TurnstileParams);
+
+export type TaskType = Task["type"];
+
+export const TASK_TYPES: readonly TaskType[] = [
+  "image",
+  "text",
+  "grid",
+  "recaptcha_v2",
+  "recaptcha_v3",
+  "turnstile",
+];
+
+export type WireTask = Record<string, unknown>;
+
+export async function toWire(task: Task, signal?: AbortSignal): Promise<WireTask> {
+  switch (task.type) {
+    case "image":
+      return withOptions(
+        { type: task.type, image: await imageBase64(task, signal) },
+        textHints(task),
+      );
+    case "text":
+      return withOptions({ type: task.type, text: task.text }, textHints(task));
+    case "grid":
+      if (typeof task.instructions !== "string" || task.instructions.trim() === "") {
+        throw new TypeError("instructions must be a non-empty string");
+      }
+      return withOptions(
+        { type: task.type, image: await imageBase64(task, signal) },
+        {
+          instructions: task.instructions,
+          rows: task.rows,
+          cols: task.cols,
+          language: task.language,
+        },
+      );
+    case "recaptcha_v2":
+      return withOptions(
+        { type: task.type, site_key: task.siteKey, page_url: task.pageUrl },
+        { proxy: proxyWire(task.taskProxy) },
+      );
+    case "recaptcha_v3":
+      return withOptions(
+        { type: task.type, site_key: task.siteKey, page_url: task.pageUrl },
+        { action: task.action },
+      );
+    case "turnstile":
+      return withOptions(
+        { type: task.type, site_key: task.siteKey, page_url: task.pageUrl },
+        {
+          action: task.action,
+          data: task.data,
+          page_data: task.pageData === "" ? undefined : task.pageData,
+          user_agent: task.userAgent,
+          proxy: proxyWire(task.taskProxy),
+        },
+      );
+    default:
+      throw new TypeError(`Unknown task type: ${String(unknownType(task))}`);
+  }
+}
+
+/** Values of the task that must never appear in an error. */
+export function secretsOf(task: Task): string[] {
+  if (task.type !== "recaptcha_v2" && task.type !== "turnstile") return [];
+  const credentials = credentialsOf(task.taskProxy);
+  if (credentials === undefined) return [];
+  const { login, password } = credentials;
+  return [`${login}:${password}`, password, login];
+}
+
+// An empty login or password counts as none.
+function credentialsOf(proxy: TaskProxy | undefined): { login: string; password: string } | undefined {
+  const login = proxy?.login || undefined;
+  const password = proxy?.password || undefined;
+  if ((login === undefined) !== (password === undefined)) {
+    throw new TypeError("taskProxy needs both login and password, or neither");
+  }
+  return login === undefined || password === undefined ? undefined : { login, password };
+}
+
+// Only what is cheap to check here; the API checks the rest.
+function proxyWire(proxy: TaskProxy | undefined): Record<string, unknown> | undefined {
+  if (proxy === undefined) return undefined;
+  // Callers from plain JavaScript may still pass the old string form.
+  if (typeof proxy !== "object" || proxy === null) {
+    throw new TypeError("taskProxy must be an object");
+  }
+  if (!(PROXY_TYPES as readonly string[]).includes(proxy.type)) {
+    throw new RangeError(`taskProxy.type must be one of ${PROXY_TYPES.join(", ")}`);
+  }
+  integer("taskProxy.port", proxy.port, 1, 65535);
+  const { type, host, port } = proxy;
+  return { type, host, port, ...credentialsOf(proxy) };
+}
+
+/** Its page parameters are good for one try only. */
+export function isChallengePage(task: Task): boolean {
+  return (
+    task.type === "turnstile" &&
+    task.pageData !== undefined &&
+    task.pageData !== ""
+  );
+}
+
+function unknownType(task: never): unknown {
+  return (task as { type?: unknown }).type;
+}
+
+function textHints(hints: TextHints): Record<string, unknown> {
+  return {
+    case_sensitive: hints.caseSensitive,
+    numeric: hints.numeric,
+    phrase: hints.phrase,
+    calc: hints.calc,
+    instructions: hints.instructions,
+    language: hints.language,
+  };
+}
+
+function withOptions(
+  task: WireTask,
+  options: Record<string, unknown>,
+): WireTask {
+  const set = Object.entries(options).filter(([, v]) => v !== undefined);
+  return set.length === 0 ? task : { ...task, options: Object.fromEntries(set) };
+}
+
+async function imageBase64(source: ImageSource, signal?: AbortSignal): Promise<string> {
+  const given = [source.image, source.imagePath, source.imageBase64].filter(
+    (value) => value !== undefined,
+  );
+  if (given.length !== 1) {
+    throw new TypeError("Pass exactly one of image, imagePath or imageBase64");
+  }
+  if (source.imageBase64 !== undefined) return source.imageBase64;
+  if (source.image !== undefined) return encodeBase64(source.image);
+  // Loaded only here, so the SDK also loads where node:fs does not exist.
+  const { readFile } = await import("node:fs/promises");
+  return encodeBase64(await readFile(String(source.imagePath), { signal }));
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}

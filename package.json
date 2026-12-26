@@ -1,0 +1,50 @@
+{
+  "name": "skipcap",
+  "version": "0.1.1",
+  "description": "Official SkipCap API client for Node.js: image, text, grid, reCAPTCHA v2/v3 and Cloudflare Turnstile.",
+  "license": "MIT",
+  "author": "SkipCap <support@skipcap.io>",
+  "homepage": "https://skipcap.io",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/skipcap-api/skipcap-typescript.git"
+  },
+  "keywords": [
+    "skipcap",
+    "captcha",
+    "recaptcha",
+    "turnstile",
+    "captcha-solver"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "clean": "node -e \"for (const d of ['dist', '.test-build']) require('node:fs').rmSync(d, { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test --test-concurrency=1 \".test-build/test/*.test.js\"",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "typescript": "^7.0.2",
+    "yaml": "^2.9.1"
+  }
+}
