@@ -1,0 +1,295 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build, test, and pack tarball
+    if: github.actor == 'skipcap-bot[bot]' && github.triggering_actor == 'skipcap-bot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      npm_manifest_sha256: ${{ steps.pack.outputs.npm_manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+
+      - name: Verify strict SemVer tag matches package.json
+        run: |
+          node --input-type=commonjs -e '
+            const fs = require("node:fs");
+            const tag = process.env.GITHUB_REF_NAME || "";
+            const ver = tag.startsWith("v") ? tag.slice(1) : "";
+            const re = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+            if (!re.test(ver)) {
+              console.error(`Invalid release tag: ${tag}`);
+              process.exit(1);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.version !== ver) {
+              console.error(`Tag version (${ver}) does not match package.json (${pkg.version})`);
+              process.exit(1);
+            }
+          '
+
+      - name: Install dependencies (locked, no scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Typecheck, test, and build
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Pack tarball and write manifest
+        id: pack
+        env:
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+        run: |
+          mkdir -p dist-pack
+          node --input-type=commonjs - <<'NODE'
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { execFileSync } = require("node:child_process");
+
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const packsDir = path.resolve("dist-pack");
+          execFileSync(
+            "npm",
+            ["pack", "--ignore-scripts", "--pack-destination", packsDir],
+            { stdio: "inherit", env: { ...process.env, NPM_CONFIG_UPDATE_NOTIFIER: "false" } },
+          );
+          const created = fs.readdirSync(packsDir).filter((f) => f.endsWith(".tgz"));
+          if (created.length !== 1) {
+            throw new Error(`Expected 1 packed tarball, found ${created.length}`);
+          }
+          const filename = created[0];
+          const tgzBytes = fs.readFileSync(path.join(packsDir, filename));
+          const integrity = `sha512-${crypto.createHash("sha512").update(tgzBytes).digest("base64")}`;
+          const manifestBytes = Buffer.from(
+            `${JSON.stringify({ name: pkg.name, version: pkg.version, filename, integrity }, null, 2)}\n`,
+            "utf8",
+          );
+          fs.writeFileSync(path.join(packsDir, "manifest.json"), manifestBytes);
+          const manifestSha256 = crypto.createHash("sha256").update(manifestBytes).digest("hex");
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `npm_manifest_sha256=${manifestSha256}\n`);
+          NODE
+
+      - name: Upload packed tarball artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-tarball
+          path: dist-pack
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish to npm via OIDC Trusted Publishing
+    needs: build
+    if: github.actor == 'skipcap-bot[bot]' && github.triggering_actor == 'skipcap-bot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        env:
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+        run: |
+          check_npm() {
+            node --input-type=commonjs -e '
+              const [maj, min, pat] = process.argv[1].split("-")[0].split(".").map(Number);
+              const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+              process.exit(ok ? 0 : 1);
+            ' "$(npm --version)"
+          }
+          if ! check_npm; then
+            npm install -g npm@11.17.0
+            check_npm
+          fi
+          npm --version
+
+      - name: Download packed tarball artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-tarball
+          path: dist-pack
+
+      - name: Verify tarball integrity and publish to npm
+        env:
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+          EXPECTED_MANIFEST_SHA256: ${{ needs.build.outputs.npm_manifest_sha256 }}
+        run: |
+          node --input-type=commonjs - <<'NODE'
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { spawnSync } = require("node:child_process");
+
+          const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+
+          function compareSemver(a, b) {
+            if (!SEMVER_RE.test(a) || !SEMVER_RE.test(b)) {
+              throw new Error(`Invalid SemVer comparison input: ${a} vs ${b}`);
+            }
+            const parse = (v) => {
+              const dash = v.indexOf("-");
+              const core = (dash === -1 ? v : v.slice(0, dash)).split(".").map((n) => BigInt(n));
+              const pre = dash === -1 ? [] : v.slice(dash + 1).split(".");
+              return { core, pre };
+            };
+            const pa = parse(a);
+            const pb = parse(b);
+            for (let i = 0; i < 3; i += 1) {
+              if (pa.core[i] !== pb.core[i]) return pa.core[i] < pb.core[i] ? -1 : 1;
+            }
+            if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+            if (pa.pre.length === 0) return 1;
+            if (pb.pre.length === 0) return -1;
+            const len = Math.max(pa.pre.length, pb.pre.length);
+            for (let i = 0; i < len; i += 1) {
+              if (i >= pa.pre.length) return -1;
+              if (i >= pb.pre.length) return 1;
+              const ia = pa.pre[i];
+              const ib = pb.pre[i];
+              const na = /^\d+$/.test(ia);
+              const nb = /^\d+$/.test(ib);
+              if (na && nb) {
+                const ba = BigInt(ia);
+                const bb = BigInt(ib);
+                if (ba !== bb) return ba < bb ? -1 : 1;
+              } else if (na !== nb) {
+                return na ? -1 : 1;
+              } else if (ia !== ib) {
+                return ia < ib ? -1 : 1;
+              }
+            }
+            return 0;
+          }
+
+          (async () => {
+            const tag = process.env.GITHUB_REF_NAME || "";
+            const ver = tag.startsWith("v") ? tag.slice(1) : "";
+            const isPrerelease = ver.includes("-");
+            const distTag = isPrerelease ? "next" : "latest";
+            const expectedSha = process.env.EXPECTED_MANIFEST_SHA256 || "";
+            if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
+              throw new Error("Missing or invalid EXPECTED_MANIFEST_SHA256 output from build job");
+            }
+
+            const packsDir = path.resolve("dist-pack");
+            const manifestBytes = fs.readFileSync(path.join(packsDir, "manifest.json"));
+            const actualManifestSha = crypto.createHash("sha256").update(manifestBytes).digest("hex");
+            if (actualManifestSha !== expectedSha) {
+              throw new Error(`npm manifest digest mismatch: ${actualManifestSha} != ${expectedSha}`);
+            }
+
+            const entry = JSON.parse(manifestBytes.toString("utf8"));
+            if (entry.name !== "skipcap" || entry.version !== ver) {
+              throw new Error(`Manifest mismatch: ${entry.name}@${entry.version} != skipcap@${ver}`);
+            }
+            if (typeof entry.filename !== "string" || path.basename(entry.filename) !== entry.filename || !entry.filename.endsWith(".tgz")) {
+              throw new Error(`Invalid tarball filename: ${entry.filename}`);
+            }
+            const tgzPath = path.join(packsDir, entry.filename);
+            const actualIntegrity = `sha512-${crypto.createHash("sha512").update(fs.readFileSync(tgzPath)).digest("base64")}`;
+            if (actualIntegrity !== entry.integrity) {
+              throw new Error(`Tarball integrity mismatch for ${entry.name}`);
+            }
+
+            const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(entry.name)}`, {
+              headers: { Accept: "application/vnd.npm.install-v1+json" },
+              signal: AbortSignal.timeout(30_000),
+            });
+            if (res.status !== 404) {
+              if (res.status !== 200) {
+                const body = await res.text();
+                throw new Error(`Unexpected npm registry HTTP ${res.status} for ${entry.name}: ${body.slice(0, 300)}`);
+              }
+              const packument = await res.json();
+              if (
+                !packument ||
+                typeof packument !== "object" ||
+                !packument.versions ||
+                typeof packument.versions !== "object" ||
+                Array.isArray(packument.versions) ||
+                !packument["dist-tags"] ||
+                typeof packument["dist-tags"] !== "object" ||
+                Array.isArray(packument["dist-tags"])
+              ) {
+                throw new Error(`Malformed npm packument for ${entry.name}`);
+              }
+              const distTags = packument["dist-tags"];
+              if (Object.prototype.hasOwnProperty.call(distTags, distTag)) {
+                const currentTagVer = distTags[distTag];
+                if (typeof currentTagVer !== "string" || !SEMVER_RE.test(currentTagVer)) {
+                  throw new Error(`Malformed npm dist-tag "${distTag}" for ${entry.name}: ${JSON.stringify(currentTagVer)}`);
+                }
+                if (compareSemver(ver, currentTagVer) < 0) {
+                  throw new Error(
+                    `Refusing to downgrade ${entry.name} dist-tag "${distTag}" from ${currentTagVer} to ${ver}`,
+                  );
+                }
+              }
+              for (const existingVer of Object.keys(packument.versions)) {
+                if (!SEMVER_RE.test(existingVer)) {
+                  throw new Error(`Malformed published version key for ${entry.name}: ${existingVer}`);
+                }
+                if (!isPrerelease && !existingVer.includes("-") && compareSemver(ver, existingVer) < 0) {
+                  throw new Error(
+                    `Refusing to publish stable ${entry.name}@${ver} behind existing stable version ${existingVer}`,
+                  );
+                }
+              }
+              if (Object.prototype.hasOwnProperty.call(packument.versions, ver)) {
+                const existingMeta = packument.versions[ver];
+                const remoteIntegrity = existingMeta && existingMeta.dist && existingMeta.dist.integrity;
+                if (typeof remoteIntegrity !== "string") {
+                  throw new Error(`Malformed npm version metadata for ${entry.name}@${ver}`);
+                }
+                if (remoteIntegrity !== actualIntegrity) {
+                  throw new Error(
+                    `Existing ${entry.name}@${ver} integrity (${remoteIntegrity}) differs from staged tarball (${actualIntegrity})`,
+                  );
+                }
+                if (distTags[distTag] !== ver) {
+                  throw new Error(
+                    `Existing ${entry.name}@${ver} has dist-tag "${distTag}"=${JSON.stringify(distTags[distTag])}, expected ${ver}`,
+                  );
+                }
+                console.log(`${entry.name}@${ver} is already published with matching integrity and dist-tag; skipping.`);
+                return;
+              }
+            }
+
+            const publishArgs = ["publish", tgzPath, "--access", "public", "--provenance", "--tag", distTag];
+            const pub = spawnSync("npm", publishArgs, {
+              stdio: "inherit",
+              env: { ...process.env, NPM_CONFIG_UPDATE_NOTIFIER: "false" },
+            });
+            process.exit(pub.status === null ? 1 : pub.status);
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          NODE
