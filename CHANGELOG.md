@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+Release pipeline and provenance.
+
+- Publish npm releases via GitHub Actions OIDC Trusted Publishing with npm
+  provenance attestations.
+
 ## 0.3.0
 
 hCaptcha support.
