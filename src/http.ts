@@ -411,25 +411,53 @@ function canRetry(
   return code === undefined || POLL_AGAIN_CODES.has(code) || code === "balance_unavailable";
 }
 
-// Shorter values are not secrets worth hiding, and hiding them would
-// garble the text. Counted in Unicode code points, as in every SDK.
+// Shorter values are not secrets worth hiding in arbitrary text, and hiding
+// them would garble prose. Explicit JSON credential fields redact exact matches
+// regardless of length.
 const MIN_SECRET = 8;
+const SENSITIVE_CREDENTIAL_FIELDS = new Set([
+  "password",
+  "proxy_password",
+  "proxypassword",
+  "login",
+  "proxy_login",
+  "proxylogin",
+]);
+
+function redactInner(
+  value: unknown,
+  hidden: readonly string[],
+  exactFieldSecrets: ReadonlySet<string>,
+): unknown {
+  if (typeof value === "string") {
+    return hidden.reduce((text, secret) => text.split(secret).join(REDACTED), value);
+  }
+  if (Array.isArray(value)) return value.map((v) => redactInner(v, hidden, exactFieldSecrets));
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => {
+        if (k === "task_id") return [k, v];
+        if (
+          SENSITIVE_CREDENTIAL_FIELDS.has(k.toLowerCase()) &&
+          typeof v === "string" &&
+          exactFieldSecrets.has(v)
+        ) {
+          return [k, REDACTED];
+        }
+        return [k, redactInner(v, hidden, exactFieldSecrets)];
+      }),
+    );
+  }
+  return value;
+}
 
 // Every secret in strings of `value` becomes REDACTED; task_id stays as it
 // is, the SDK reads it.
 export function redact<T>(value: T, secrets: readonly string[]): T;
 export function redact(value: unknown, secrets: readonly string[]): unknown {
   const hidden = secrets.filter((s) => [...s].length >= MIN_SECRET);
-  if (typeof value === "string") {
-    return hidden.reduce((text, secret) => text.split(secret).join(REDACTED), value);
-  }
-  if (Array.isArray(value)) return value.map((v) => redact(v, hidden));
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k, k === "task_id" ? v : redact(v, hidden)]),
-    );
-  }
-  return value;
+  const exactFieldSecrets = new Set(secrets.filter((s) => s.length > 0));
+  return redactInner(value, hidden, exactFieldSecrets);
 }
 
 function kindOf(cause: unknown): string {

@@ -52,7 +52,7 @@ export interface ClientOptions {
 export interface Deadlines {
   /** solve() of image, text and grid. Default 70. */
   image?: number;
-  /** solve() of reCAPTCHA and Turnstile, and wait() without interval. Default 300. */
+  /** solve() of reCAPTCHA, Turnstile and AWS WAF, and wait() without interval. Default 300. */
   token?: number;
   /** wait() with interval. Default 180. */
   poll?: number;

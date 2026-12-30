@@ -20,7 +20,7 @@ export interface Solution {
   taskId: string;
   answer: string;
   solveTimeMs: number | undefined;
-  /** Turnstile: use this User-Agent when you apply the token. */
+  /** Turnstile and AWS WAF: use this User-Agent when you apply the token. */
   userAgent: string | undefined;
   /** X-Request-ID of the answer; quote it when you contact support. */
   requestId: string | undefined;

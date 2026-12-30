@@ -1,7 +1,7 @@
 {
   "name": "skipcap",
-  "version": "0.1.1",
-  "description": "Official SkipCap API client for Node.js: image, text, grid, reCAPTCHA v2/v3 and Cloudflare Turnstile.",
+  "version": "0.2.0",
+  "description": "Official SkipCap API client for Node.js: image, text, grid, reCAPTCHA v2/v3, Cloudflare Turnstile and AWS WAF.",
   "license": "MIT",
   "author": "SkipCap <support@skipcap.io>",
   "homepage": "https://skipcap.io",
@@ -14,6 +14,7 @@
     "captcha",
     "recaptcha",
     "turnstile",
+    "aws-waf",
     "captcha-solver"
   ],
   "type": "module",

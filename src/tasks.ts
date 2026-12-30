@@ -78,13 +78,28 @@ export interface TurnstileParams {
   taskProxy?: TaskProxy;
 }
 
+export interface AwsWafParams {
+  websiteUrl: string;
+  taskProxy: TaskProxy;
+  key?: string;
+  iv?: string;
+  context?: string;
+  challengeScript?: string;
+  captchaScript?: string;
+  /** Optional. Applied when obtaining the token; use `solution.userAgent` for the effective User-Agent. */
+  userAgent?: string;
+}
+
+export type AwsWafTask = { type: "aws_waf" } & AwsWafParams;
+
 export type Task =
   | ({ type: "image" } & ImageParams)
   | ({ type: "text" } & TextParams)
   | ({ type: "grid" } & GridParams)
   | ({ type: "recaptcha_v2" } & RecaptchaV2Params)
   | ({ type: "recaptcha_v3" } & RecaptchaV3Params)
-  | ({ type: "turnstile" } & TurnstileParams);
+  | ({ type: "turnstile" } & TurnstileParams)
+  | AwsWafTask;
 
 export type TaskType = Task["type"];
 
@@ -95,6 +110,7 @@ export const TASK_TYPES: readonly TaskType[] = [
   "recaptcha_v2",
   "recaptcha_v3",
   "turnstile",
+  "aws_waf",
 ];
 
 export type WireTask = Record<string, unknown>;
@@ -142,6 +158,34 @@ export async function toWire(task: Task, signal?: AbortSignal): Promise<WireTask
           proxy: proxyWire(task.taskProxy),
         },
       );
+    case "aws_waf": {
+      if (typeof task.websiteUrl !== "string" || task.websiteUrl.trim() === "") {
+        throw new TypeError("websiteUrl must be a non-empty string");
+      }
+      if (task.taskProxy === undefined || task.taskProxy === null) {
+        throw new TypeError("taskProxy is required");
+      }
+      const proxy = proxyWire(task.taskProxy);
+      const key = trimmed("key", task.key);
+      const iv = trimmed("iv", task.iv);
+      const context = trimmed("context", task.context);
+      const setCount = [key, iv, context].filter((v) => v !== undefined).length;
+      if (setCount !== 0 && setCount !== 3) {
+        throw new TypeError("key, iv and context must all be set or all be empty");
+      }
+      return withOptions(
+        { type: task.type, website_url: task.websiteUrl.trim() },
+        {
+          proxy,
+          key,
+          iv,
+          context,
+          challenge_script: trimmed("challengeScript", task.challengeScript),
+          captcha_script: trimmed("captchaScript", task.captchaScript),
+          user_agent: trimmed("userAgent", task.userAgent),
+        },
+      );
+    }
     default:
       throw new TypeError(`Unknown task type: ${String(unknownType(task))}`);
   }
@@ -149,7 +193,13 @@ export async function toWire(task: Task, signal?: AbortSignal): Promise<WireTask
 
 /** Values of the task that must never appear in an error. */
 export function secretsOf(task: Task): string[] {
-  if (task.type !== "recaptcha_v2" && task.type !== "turnstile") return [];
+  if (
+    task.type !== "recaptcha_v2" &&
+    task.type !== "turnstile" &&
+    task.type !== "aws_waf"
+  ) {
+    return [];
+  }
   const credentials = credentialsOf(task.taskProxy);
   if (credentials === undefined) return [];
   const { login, password } = credentials;
@@ -181,13 +231,28 @@ function proxyWire(proxy: TaskProxy | undefined): Record<string, unknown> | unde
   return { type, host, port, ...credentialsOf(proxy) };
 }
 
-/** Its page parameters are good for one try only. */
+/** Its page or challenge parameters are good for one try only. */
 export function isChallengePage(task: Task): boolean {
-  return (
-    task.type === "turnstile" &&
-    task.pageData !== undefined &&
-    task.pageData !== ""
-  );
+  if (task.type === "turnstile") {
+    return task.pageData !== undefined && task.pageData !== "";
+  }
+  if (task.type === "aws_waf") {
+    return (
+      trimmed("key", task.key) !== undefined ||
+      trimmed("iv", task.iv) !== undefined ||
+      trimmed("context", task.context) !== undefined
+    );
+  }
+  return false;
+}
+
+function trimmed(name: string, value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") {
+    throw new TypeError(`${name} must be a string`);
+  }
+  const result = value.trim();
+  return result === "" ? undefined : result;
 }
 
 function unknownType(task: never): unknown {

@@ -29,6 +29,8 @@ export {
 } from "./errors.js";
 export type { Fetch } from "./http.js";
 export type {
+  AwsWafParams,
+  AwsWafTask,
   GridParams,
   ImageParams,
   ImageSource,

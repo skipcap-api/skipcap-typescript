@@ -1,8 +1,8 @@
 # SkipCap for Node.js
 
 The official TypeScript client of the [SkipCap](https://skipcap.io) API: image
-and text CAPTCHAs, image grids, reCAPTCHA v2 and v3, Cloudflare Turnstile and
-the Cloudflare challenge page.
+and text CAPTCHAs, image grids, reCAPTCHA v2 and v3, Cloudflare Turnstile,
+the Cloudflare challenge page and AWS WAF.
 
 - One call per CAPTCHA, no polling loop to write.
 - Typed results and errors with stable codes.
@@ -111,8 +111,7 @@ const solution = await client.recaptchaV2({
 before any request. The API refuses a proxy it cannot use with
 `InvalidRequestError` code `invalid_proxy`; if the proxy does not work for
 the task, the task fails with `TaskFailedError` code `proxy_unreachable`
-and the SDK does not resubmit it. Such a task is free while both limits hold: up to 5 times
-per proxy (its host and port) and up to 20 times per account in 24 hours; `error.billing` says whether
+and the SDK does not resubmit it. Check `error.billing` (`charged` and `reason`) to see whether
 it was charged. `taskProxy` is a parameter of the task;
 the connection of the SDK itself is set with a custom `fetch` (see
 [Configuration](#configuration)).
@@ -171,6 +170,24 @@ console.log(solution.answer, solution.userAgent);
 The parameters of a challenge page are good for one try: the SDK never sends
 such a task twice.
 
+### AWS WAF
+
+`websiteUrl` and `taskProxy` are required. Optional challenge parameters
+(`key`, `iv` and `context`) must all be provided together or all omitted; when
+set, a failed task is never retried as a new task (transport retries for the
+initial request reuse the same `Idempotency-Key` so at most one task is
+created). `challengeScript`, `captchaScript` and `userAgent` are optional.
+Unlike Turnstile, `userAgent` is applied when obtaining the token; use
+`solution.userAgent` for the effective User-Agent.
+
+```ts
+const solution = await client.awsWaf({
+  websiteUrl: "https://example.com/",
+  taskProxy: { type: "http", host: "203.0.113.7", port: 8080, login: "user", password: "pass" },
+});
+console.log(solution.answer, solution.userAgent);
+```
+
 ### Any kind
 
 `solve` takes a task of any kind; the methods above call it.
@@ -188,7 +205,7 @@ const solution = await client.text({ text: "What is 5 + 3?" });
 solution.taskId; // the task ID, for report()
 solution.answer; // the text, the tiles or the token
 solution.solveTimeMs; // how long solving took, when known
-solution.userAgent; // Turnstile: the User-Agent to use with the token
+solution.userAgent; // Turnstile and AWS WAF: the User-Agent to use with the token
 solution.requestId; // the X-Request-ID; quote it when you contact support
 solution.metadata; // every metadata field of the answer, as sent
 solution.billing; // { charged, reason } or undefined when the API did not say
@@ -397,7 +414,7 @@ const client = new SkipCap({
   timeout: 30, // seconds for a request that does not wait for an answer
   waitTimeout: 75, // seconds for a request that waits for an answer
   // seconds for a whole call: solve() of image, text and grid; solve() of
-  // reCAPTCHA and Turnstile and wait() without interval; wait() with interval
+  // reCAPTCHA, Turnstile and AWS WAF and wait() without interval; wait() with interval
   deadlines: { image: 70, token: 300, poll: 180 },
 });
 ```
@@ -410,7 +427,7 @@ const client = new SkipCap({
 | `timeout` | 30 s | one request that does not wait for an answer |
 | `waitTimeout` | 75 s | one `solve` request, or `result` with `wait`; 10 s at least, keep it at 65–75 s |
 | `deadlines.image` | 70 s | a whole `solve` call of image, text or grid |
-| `deadlines.token` | 300 s | a whole `solve` call of reCAPTCHA or Turnstile, and `wait` without `interval` |
+| `deadlines.token` | 300 s | a whole `solve` call of reCAPTCHA, Turnstile or AWS WAF, and `wait` without `interval` |
 | `deadlines.poll` | 180 s | a whole `wait` call with `interval` |
 | `attempts` | 2 | tasks `solve` creates at most after a failed one; 1 turns it off |
 | `idempotency` | `true` | send an `Idempotency-Key` with `solve` and `submit` |

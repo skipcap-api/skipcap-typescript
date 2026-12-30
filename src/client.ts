@@ -31,6 +31,7 @@ import {
   type WaitOptions,
 } from "./options.js";
 import {
+  type AwsWafParams,
   type GridParams,
   type ImageParams,
   type RecaptchaV2Params,
@@ -131,6 +132,13 @@ export class SkipCap {
     options?: SolveOptions,
   ): Promise<Solution> {
     return this.solve({ type: "turnstile", ...params }, options);
+  }
+
+  awsWaf(
+    params: AwsWafParams,
+    options?: SolveOptions,
+  ): Promise<Solution> {
+    return this.solve({ type: "aws_waf", ...params }, options);
   }
 
   // Solves a task of any kind and returns its answer.
