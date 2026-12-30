@@ -2,7 +2,7 @@
 
 The official TypeScript client of the [SkipCap](https://skipcap.io) API: image
 and text CAPTCHAs, image grids, reCAPTCHA v2 and v3, Cloudflare Turnstile,
-the Cloudflare challenge page and AWS WAF.
+the Cloudflare challenge page, AWS WAF and hCaptcha.
 
 - One call per CAPTCHA, no polling loop to write.
 - Typed results and errors with stable codes.
@@ -188,6 +188,32 @@ const solution = await client.awsWaf({
 console.log(solution.answer, solution.userAgent);
 ```
 
+### hCaptcha
+
+`siteKey` (a UUID) and `websiteUrl` are required; hash fragments in
+`websiteUrl` are ignored by the API. `taskProxy` is optional: without it the
+token is obtained directly; passing one is recommended for Enterprise `rqdata`
+tasks. Set `isInvisible` to `true` for invisible widgets. Pass an
+`enterprisePayload` object (`rqdata` is optional) to enable Enterprise mode.
+`domain`, `userAgent` (applied when obtaining the token) and
+`fallbackToActualUa` (defaults to `true` on the API) are optional. Use
+`solution.userAgent` for the effective User-Agent and `solution.respKey` for
+the optional Enterprise response key.
+
+```ts
+const solution = await client.hcaptcha({
+  siteKey: "10000000-ffff-ffff-ffff-000000000001",
+  websiteUrl: "https://example.com/register",
+  isInvisible: true,
+  enterprisePayload: { rqdata: "rqdata-value" },
+  domain: "hcaptcha.com",
+  userAgent: "Mozilla/5.0",
+  fallbackToActualUa: false,
+  taskProxy: { type: "http", host: "203.0.113.7", port: 8080, login: "user", password: "pass" },
+});
+console.log(solution.answer, solution.userAgent, solution.respKey);
+```
+
 ### Any kind
 
 `solve` takes a task of any kind; the methods above call it.
@@ -205,7 +231,8 @@ const solution = await client.text({ text: "What is 5 + 3?" });
 solution.taskId; // the task ID, for report()
 solution.answer; // the text, the tiles or the token
 solution.solveTimeMs; // how long solving took, when known
-solution.userAgent; // Turnstile and AWS WAF: the User-Agent to use with the token
+solution.userAgent; // Turnstile, AWS WAF and hCaptcha: the User-Agent to use with the token
+solution.respKey; // hCaptcha Enterprise: optional response key returned with the token
 solution.requestId; // the X-Request-ID; quote it when you contact support
 solution.metadata; // every metadata field of the answer, as sent
 solution.billing; // { charged, reason } or undefined when the API did not say
@@ -414,7 +441,7 @@ const client = new SkipCap({
   timeout: 30, // seconds for a request that does not wait for an answer
   waitTimeout: 75, // seconds for a request that waits for an answer
   // seconds for a whole call: solve() of image, text and grid; solve() of
-  // reCAPTCHA, Turnstile and AWS WAF and wait() without interval; wait() with interval
+  // reCAPTCHA, Turnstile, AWS WAF and hCaptcha and wait() without interval; wait() with interval
   deadlines: { image: 70, token: 300, poll: 180 },
 });
 ```
@@ -427,7 +454,7 @@ const client = new SkipCap({
 | `timeout` | 30 s | one request that does not wait for an answer |
 | `waitTimeout` | 75 s | one `solve` request, or `result` with `wait`; 10 s at least, keep it at 65–75 s |
 | `deadlines.image` | 70 s | a whole `solve` call of image, text or grid |
-| `deadlines.token` | 300 s | a whole `solve` call of reCAPTCHA, Turnstile or AWS WAF, and `wait` without `interval` |
+| `deadlines.token` | 300 s | a whole `solve` call of reCAPTCHA, Turnstile, AWS WAF or hCaptcha, and `wait` without `interval` |
 | `deadlines.poll` | 180 s | a whole `wait` call with `interval` |
 | `attempts` | 2 | tasks `solve` creates at most after a failed one; 1 turns it off |
 | `idempotency` | `true` | send an `Idempotency-Key` with `solve` and `submit` |

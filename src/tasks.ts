@@ -92,6 +92,31 @@ export interface AwsWafParams {
 
 export type AwsWafTask = { type: "aws_waf" } & AwsWafParams;
 
+export interface HCaptchaEnterprisePayload {
+  rqdata?: string;
+}
+
+export interface HCaptchaParams {
+  /** hCaptcha widget site key (UUID). */
+  siteKey: string;
+  /** Public page URL; hash fragments (`#...`) are ignored by the API. */
+  websiteUrl: string;
+  /** Optional proxy for solving through your own IP (recommended for Enterprise `rqdata` tasks). */
+  taskProxy?: TaskProxy;
+  /** Set to `true` for invisible hCaptcha widgets. */
+  isInvisible?: boolean;
+  /** Passing an object enables Enterprise mode; `rqdata` is optional. */
+  enterprisePayload?: HCaptchaEnterprisePayload;
+  /** Optional custom API hostname, up to 253 bytes. */
+  domain?: string;
+  /** Optional. Applied when obtaining the token; use `solution.userAgent` for the effective User-Agent. */
+  userAgent?: string;
+  /** Whether the effective User-Agent may fall back when a custom `userAgent` cannot be applied verbatim. Defaults to `true`. */
+  fallbackToActualUa?: boolean;
+}
+
+export type HCaptchaTask = { type: "hcaptcha" } & HCaptchaParams;
+
 export type Task =
   | ({ type: "image" } & ImageParams)
   | ({ type: "text" } & TextParams)
@@ -99,7 +124,8 @@ export type Task =
   | ({ type: "recaptcha_v2" } & RecaptchaV2Params)
   | ({ type: "recaptcha_v3" } & RecaptchaV3Params)
   | ({ type: "turnstile" } & TurnstileParams)
-  | AwsWafTask;
+  | AwsWafTask
+  | HCaptchaTask;
 
 export type TaskType = Task["type"];
 
@@ -111,6 +137,7 @@ export const TASK_TYPES: readonly TaskType[] = [
   "recaptcha_v3",
   "turnstile",
   "aws_waf",
+  "hcaptcha",
 ];
 
 export type WireTask = Record<string, unknown>;
@@ -186,6 +213,54 @@ export async function toWire(task: Task, signal?: AbortSignal): Promise<WireTask
         },
       );
     }
+    case "hcaptcha": {
+      if (typeof task.siteKey !== "string" || task.siteKey.trim() === "") {
+        throw new TypeError("siteKey must be a non-empty string");
+      }
+      if (typeof task.websiteUrl !== "string" || task.websiteUrl.trim() === "") {
+        throw new TypeError("websiteUrl must be a non-empty string");
+      }
+      const proxy = proxyWire(task.taskProxy);
+      if (task.isInvisible !== undefined && typeof task.isInvisible !== "boolean") {
+        throw new TypeError("isInvisible must be a boolean");
+      }
+      if (
+        task.fallbackToActualUa !== undefined &&
+        typeof task.fallbackToActualUa !== "boolean"
+      ) {
+        throw new TypeError("fallbackToActualUa must be a boolean");
+      }
+      let enterprisePayload: Record<string, string> | undefined;
+      if (task.enterprisePayload !== undefined) {
+        if (
+          typeof task.enterprisePayload !== "object" ||
+          task.enterprisePayload === null ||
+          Array.isArray(task.enterprisePayload)
+        ) {
+          throw new TypeError("enterprisePayload must be an object");
+        }
+        const rqdata = trimmed(
+          "enterprisePayload.rqdata",
+          task.enterprisePayload.rqdata,
+        );
+        enterprisePayload = rqdata === undefined ? {} : { rqdata };
+      }
+      return withOptions(
+        {
+          type: task.type,
+          site_key: task.siteKey.trim(),
+          website_url: task.websiteUrl.trim(),
+        },
+        {
+          proxy,
+          is_invisible: task.isInvisible,
+          enterprise_payload: enterprisePayload,
+          domain: trimmed("domain", task.domain),
+          user_agent: trimmed("userAgent", task.userAgent),
+          fallback_to_actual_ua: task.fallbackToActualUa,
+        },
+      );
+    }
     default:
       throw new TypeError(`Unknown task type: ${String(unknownType(task))}`);
   }
@@ -196,7 +271,8 @@ export function secretsOf(task: Task): string[] {
   if (
     task.type !== "recaptcha_v2" &&
     task.type !== "turnstile" &&
-    task.type !== "aws_waf"
+    task.type !== "aws_waf" &&
+    task.type !== "hcaptcha"
   ) {
     return [];
   }

@@ -44,6 +44,7 @@ test("200 completed gives a Solution in one request", async () => {
     answer: "W68hP",
     solveTimeMs: 210,
     userAgent: undefined,
+    respKey: undefined,
     requestId: "req_sample",
     metadata: { solve_time_ms: 210, extra: 1 },
     billing: { charged: true },
@@ -58,7 +59,7 @@ test("200 completed gives a Solution in one request", async () => {
     options: { case_sensitive: true, numeric: 4 },
   });
   assert.match(call?.headers.get("Idempotency-Key") ?? "", UUID);
-  assert.equal(call?.headers.get("User-Agent"), "skipcap-typescript/0.2.0");
+  assert.equal(call?.headers.get("User-Agent"), "skipcap-typescript/0.3.0");
   assert.equal(call?.headers.get("X-Request-ID"), null);
 });
 

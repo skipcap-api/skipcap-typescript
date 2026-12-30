@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+hCaptcha support.
+
+- Add `HCaptchaEnterprisePayload`, `HCaptchaParams`, `HCaptchaTask`, and
+  `client.hcaptcha()` for hCaptcha token tasks (`type: "hcaptcha"`), with
+  required `siteKey` (UUID) and `websiteUrl`, optional `taskProxy` (no proxy
+  needed by default), `isInvisible`, `enterprisePayload` (`rqdata`), `domain`,
+  `userAgent`, and `fallbackToActualUa`.
+- Add `Solution.respKey` for the optional hCaptcha Enterprise response key
+  (`metadata.resp_key`).
+- Add `hcaptcha_not_configured` to `ERROR_CODES`.
+
 ## 0.2.0
 
 AWS WAF support and security hardening.

@@ -33,6 +33,7 @@ import {
 import {
   type AwsWafParams,
   type GridParams,
+  type HCaptchaParams,
   type ImageParams,
   type RecaptchaV2Params,
   type RecaptchaV3Params,
@@ -139,6 +140,13 @@ export class SkipCap {
     options?: SolveOptions,
   ): Promise<Solution> {
     return this.solve({ type: "aws_waf", ...params }, options);
+  }
+
+  hcaptcha(
+    params: HCaptchaParams,
+    options?: SolveOptions,
+  ): Promise<Solution> {
+    return this.solve({ type: "hcaptcha", ...params }, options);
   }
 
   // Solves a task of any kind and returns its answer.

@@ -20,8 +20,10 @@ export interface Solution {
   taskId: string;
   answer: string;
   solveTimeMs: number | undefined;
-  /** Turnstile and AWS WAF: use this User-Agent when you apply the token. */
+  /** Turnstile, AWS WAF and hCaptcha: use this User-Agent when you apply the token. */
   userAgent: string | undefined;
+  /** hCaptcha Enterprise: optional response key returned alongside the token. */
+  respKey: string | undefined;
   /** X-Request-ID of the answer; quote it when you contact support. */
   requestId: string | undefined;
   /** Every metadata field of the answer, as sent. */
@@ -65,15 +67,22 @@ export function solutionOf(
       typeof metadata.solve_time_ms === "number" ? metadata.solve_time_ms : undefined,
     userAgent:
       typeof metadata.user_agent === "string" ? metadata.user_agent : undefined,
+    respKey:
+      typeof metadata.resp_key === "string" ? metadata.resp_key : undefined,
     requestId,
     metadata,
     billing: billingOf(body.billing),
   };
-  // Logging a Solution shows neither the answer nor the metadata.
+  // Logging a Solution shows neither the answer, respKey nor the metadata.
   Object.defineProperty(solution, inspect, {
     enumerable: false,
     value: () =>
-      `Solution ${JSON.stringify({ ...solution, answer: REDACTED, metadata: undefined })}`,
+      `Solution ${JSON.stringify({
+        ...solution,
+        answer: REDACTED,
+        respKey: solution.respKey === undefined ? undefined : REDACTED,
+        metadata: undefined,
+      })}`,
   });
   return solution;
 }

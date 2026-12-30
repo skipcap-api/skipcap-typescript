@@ -57,6 +57,7 @@ export const ERROR_CODES = [
   "recaptcha_not_configured",
   "turnstile_not_configured",
   "aws_waf_not_configured",
+  "hcaptcha_not_configured",
   "ERROR_NO_SLOT_AVAILABLE",
   "ERROR_INTERNAL_ERROR",
   "idempotency_unavailable",
