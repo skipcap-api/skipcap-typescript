@@ -14,6 +14,8 @@ export type {
 export { ERROR_CODES, type Code, type ErrorCode } from "./codes.js";
 export {
   APIError,
+  type APIErrorInit,
+  type AkamaiFailure,
   AuthenticationError,
   ConnectionError,
   DeadlineExceededError,
@@ -29,6 +31,13 @@ export {
 } from "./errors.js";
 export type { Fetch } from "./http.js";
 export type {
+  AkamaiFamily,
+  AkamaiMaterial,
+  AkamaiScriptUnit,
+  AkamaiSecCptChallenge,
+  AkamaiWebParams,
+  AkamaiWebTask,
+  AkamaiXhrOverride,
   AwsWafParams,
   AwsWafTask,
   GridParams,

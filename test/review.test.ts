@@ -185,6 +185,53 @@ test("C9: secrets, answers and raw bodies stay out of errors and logs", async ()
   assert.ok(failedTask instanceof TaskFailedError);
   const shown = `${String(failedTask)} ${failedTask.message} ${inspect(failedTask, { depth: 5 })}`;
   assert.ok(!shown.includes("proxypass123") && !shown.includes("proxyuser"), shown);
+
+  // solver_error maps error.message into TaskFailedError.code; secrets reflected there must be redacted.
+  const solverFailed = fakeAPI([
+    {
+      json: {
+        task_id: TASK_ID,
+        status: "failed",
+        error: { code: "solver_error", message: `ERROR_BAD_PROXY ${url} ${LONG_KEY}` },
+        billing: { charged: false, reason: `reflected ${LONG_KEY}` },
+      },
+    },
+  ]);
+  const solverErr = await failure(
+    client(solverFailed, { apiKey: LONG_KEY }).recaptchaV2({ ...V2, taskProxy: proxy }),
+  );
+  assert.ok(solverErr instanceof TaskFailedError);
+  const solverShown = `${solverErr.code} ${solverErr.message} ${JSON.stringify(solverErr.billing)} ${inspect(solverErr, { depth: 5 })}`;
+  assert.ok(!solverShown.includes("proxypass123") && !solverShown.includes("proxyuser") && !solverShown.includes(LONG_KEY), solverShown);
+  assert.ok(solverErr.code.includes("[redacted]"));
+
+  // Reflected secrets in HTTP error.code, X-Request-ID, short URL userinfo, and Bearer header are redacted.
+  const shortProxy = { type: "http", host: "203.0.113.7", port: 8080, login: "usr", password: "pw" } as const;
+  const reflectedCode = fakeAPI([
+    {
+      status: 422,
+      headers: { "X-Request-ID": `req_${LONG_KEY}` },
+      json: {
+        error: {
+          code: `bad_${LONG_KEY}`,
+          message: "failed via http://usr:pw@203.0.113.7:8080 with Authorization: Bearer shortkey",
+        },
+      },
+    },
+  ]);
+  const codeErr = await failure(
+    client(reflectedCode, { apiKey: LONG_KEY }).turnstile({
+      siteKey: "0x4AAA",
+      pageUrl: "https://example.com/",
+      taskProxy: shortProxy,
+    }),
+  );
+  assert.ok(codeErr instanceof InvalidRequestError);
+  const codeShown = `${codeErr.code} ${codeErr.message} ${codeErr.requestId} ${inspect(codeErr, { depth: 5 })}`;
+  assert.ok(!codeShown.includes(LONG_KEY) && !codeShown.includes("usr:pw") && !codeShown.includes("shortkey"), codeShown);
+  assert.ok(codeErr.message.includes("http://[redacted]@203.0.113.7:8080"), codeErr.message);
+  assert.ok(codeErr.message.includes("Bearer [redacted]"), codeErr.message);
+
   assert.ok(stored.includes("[redacted]"));
   assert.ok(!inspect(error, { depth: 5 }).includes("echo"), "body is not logged");
 

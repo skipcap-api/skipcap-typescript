@@ -31,6 +31,7 @@ import {
   type WaitOptions,
 } from "./options.js";
 import {
+  type AkamaiWebParams,
   type AwsWafParams,
   type GridParams,
   type HCaptchaParams,
@@ -50,6 +51,18 @@ import { VERSION } from "./version.js";
 import { MAX_WAIT, type Read, poll, waitOnAPI } from "./wait.js";
 
 const QUICK_TYPES: ReadonlySet<TaskType> = new Set(["image", "text", "grid"]);
+const MAX_TRACKED_TASK_SECRETS = 1024;
+const MAX_TRACKED_TASK_SECRET_BYTES = 4 * 1024 * 1024;
+
+const UTF8 = new TextEncoder();
+
+function secretListBytes(secrets: readonly string[]): number {
+  let total = 0;
+  for (const secret of secrets) {
+    total += UTF8.encode(secret).byteLength;
+  }
+  return total;
+}
 
 // One client may serve any number of calls at once: its fields never change
 // after the constructor, and every call keeps its own state.
@@ -60,6 +73,8 @@ export class SkipCap {
   readonly #deadlines: Required<Deadlines>;
   readonly #attempts: number;
   readonly #idempotency: boolean;
+  readonly #taskSecrets = new Map<string, readonly string[]>();
+  #taskSecretBytes = 0;
 
   constructor(options: ClientOptions = {}) {
     if (inBrowser() && options.dangerouslyAllowBrowser !== true) {
@@ -149,6 +164,13 @@ export class SkipCap {
     return this.solve({ type: "hcaptcha", ...params }, options);
   }
 
+  akamaiWeb(
+    params: AkamaiWebParams,
+    options?: SolveOptions,
+  ): Promise<Solution> {
+    return this.solve({ type: "akamai_web", ...params }, options);
+  }
+
   // Solves a task of any kind and returns its answer.
   async solve(task: Task, options: SolveOptions = {}): Promise<Solution> {
     const timeout = waitTimeout("timeout", options.timeout ?? this.#waitTimeout);
@@ -161,8 +183,8 @@ export class SkipCap {
       ),
     );
     const { signal } = options;
-    const body = await prepare(task, signal, deadline);
     const secrets = secretsOf(task);
+    const body = await prepare(task, signal, deadline);
     const ownKey = options.idempotencyKey;
     const attempts = ownKey !== undefined || isChallengePage(task) ? 1 : requested;
 
@@ -187,11 +209,17 @@ export class SkipCap {
     }
   }
 
-  // Creates a task and returns its ID at once.
+  /**
+   * Creates a task and returns its ID at once.
+   *
+   * Remembers task-bound secrets in memory for up to 1,024 recent task IDs on
+   * this client so subsequent `result`, `wait`, and `report` calls continue to
+   * redact them on error.
+   */
   async submit(task: Task, options: SubmitOptions = {}): Promise<string> {
     const timeout = seconds("timeout", options.timeout ?? this.#timeout);
-    const body = await prepare(task, options.signal, undefined);
     const secrets = secretsOf(task);
+    const body = await prepare(task, options.signal, undefined);
     const key = options.idempotencyKey ?? this.#newKey();
     const response = await send(this.#transport, {
       method: "POST",
@@ -203,11 +231,18 @@ export class SkipCap {
       signal: options.signal,
       secrets,
     });
-    return taskIdOf(response, [this.#transport.apiKey, ...secrets]);
+    const taskId = taskIdOf(response, [this.#transport.apiKey, ...secrets]);
+    this.#rememberTaskSecrets(taskId, secrets);
+    return taskId;
   }
 
-  // One look at the task: its Solution, or null while it is still being
-  // solved. Throws TaskFailedError when the task failed.
+  /**
+   * One look at the task: its Solution, or null while it is still being
+   * solved. Throws TaskFailedError when the task failed.
+   *
+   * Redacts the API key and secrets from up to 1,024 recent task IDs tracked
+   * by this client.
+   */
   async result(
     taskId: string,
     options: ResultOptions = {},
@@ -217,19 +252,26 @@ export class SkipCap {
       wait > 0
         ? waitTimeout("timeout", options.timeout ?? this.#waitTimeout)
         : seconds("timeout", options.timeout ?? this.#timeout);
-    return this.#reader(taskId, timeout, options.signal, undefined, [])(wait);
+    const tracked = this.#secretsForTask(taskId);
+    return this.#reader(taskId, timeout, options.signal, undefined, tracked)(wait);
   }
 
-  // Waits for the task to finish and returns its Solution.
+  /**
+   * Waits for the task to finish and returns its Solution.
+   *
+   * Redacts the API key and secrets from up to 1,024 recent task IDs tracked
+   * by this client.
+   */
   async wait(taskId: string, options: WaitOptions = {}): Promise<Solution> {
     const { signal } = options;
+    const tracked = this.#secretsForTask(taskId);
     if (options.interval === undefined) {
       const timeout = waitTimeout("timeout", options.timeout ?? this.#waitTimeout);
       const deadline = makeDeadline(
         seconds("deadline", options.deadline ?? this.#deadlines.token),
       );
       deadline.taskId = taskId;
-      const read = this.#reader(taskId, timeout, signal, deadline, []);
+      const read = this.#reader(taskId, timeout, signal, deadline, tracked);
       return waitOnAPI(read, taskId, deadline, timeout, signal);
     }
     const interval = checkInterval(options.interval);
@@ -238,12 +280,17 @@ export class SkipCap {
       seconds("deadline", options.deadline ?? this.#deadlines.poll),
     );
     deadline.taskId = taskId;
-    const read = this.#reader(taskId, timeout, signal, deadline, []);
+    const read = this.#reader(taskId, timeout, signal, deadline, tracked);
     return poll(read, taskId, interval, deadline, signal);
   }
 
-  // Tells whether the answer worked on the target site. Send it within
-  // 5 minutes after the task is solved. The SDK never sends it by itself.
+  /**
+   * Tells whether the answer worked on the target site. Send it within
+   * 5 minutes after the task is solved. The SDK never sends it by itself.
+   *
+   * Redacts the API key and secrets from up to 1,024 recent task IDs tracked
+   * by this client.
+   */
   async report(
     taskId: string,
     verdict: Verdict,
@@ -256,6 +303,7 @@ export class SkipCap {
       retry: "safe",
       timeout: seconds("timeout", options.timeout ?? this.#timeout),
       signal: options.signal,
+      secrets: this.#secretsForTask(taskId),
     });
   }
 
@@ -300,9 +348,16 @@ export class SkipCap {
         secrets,
       });
       const solution = solutionOf(response, hidden);
-      if (solution !== null) return solution;
+      if (solution !== null) {
+        this.#rememberTaskSecrets(solution.taskId, secrets);
+        return solution;
+      }
       taskId = taskIdOf(response, hidden);
+      this.#rememberTaskSecrets(taskId, secrets);
     } catch (error) {
+      if (error instanceof TaskFailedError && error.taskId !== undefined) {
+        this.#rememberTaskSecrets(error.taskId, secrets);
+      }
       // The API stopped waiting, but the task goes on: wait for the same task.
       const failure = error instanceof DeadlineExceededError ? error.cause : error;
       const timedOut =
@@ -312,6 +367,7 @@ export class SkipCap {
           ? optionalTaskId(failure.body)
           : undefined;
       if (timedOut === undefined) throw error;
+      this.#rememberTaskSecrets(timedOut, secrets);
       if (error instanceof DeadlineExceededError) {
         throw new DeadlineExceededError(timedOut, { cause: failure });
       }
@@ -346,6 +402,41 @@ export class SkipCap {
       });
       return solutionOf(response, [this.#transport.apiKey, ...secrets], taskId);
     };
+  }
+
+  #rememberTaskSecrets(taskId: string, secrets: readonly string[]): void {
+    if (taskId === "" || secrets.length === 0) return;
+    const copied = [...secrets];
+    const entryBytes = secretListBytes(copied);
+    if (entryBytes > MAX_TRACKED_TASK_SECRET_BYTES) return;
+    const existing = this.#taskSecrets.get(taskId);
+    if (existing !== undefined) {
+      this.#taskSecretBytes -= secretListBytes(existing);
+      this.#taskSecrets.delete(taskId);
+    }
+    while (
+      this.#taskSecrets.size > 0 &&
+      (this.#taskSecrets.size >= MAX_TRACKED_TASK_SECRETS ||
+        this.#taskSecretBytes + entryBytes > MAX_TRACKED_TASK_SECRET_BYTES)
+    ) {
+      const oldest = this.#taskSecrets.keys().next().value;
+      if (oldest === undefined) break;
+      const oldEntry = this.#taskSecrets.get(oldest);
+      if (oldEntry !== undefined) {
+        this.#taskSecretBytes -= secretListBytes(oldEntry);
+      }
+      this.#taskSecrets.delete(oldest);
+    }
+    this.#taskSecrets.set(taskId, copied);
+    this.#taskSecretBytes += entryBytes;
+  }
+
+  #secretsForTask(taskId: string): readonly string[] {
+    const found = this.#taskSecrets.get(taskId);
+    if (found === undefined) return [];
+    this.#taskSecrets.delete(taskId);
+    this.#taskSecrets.set(taskId, found);
+    return found;
   }
 }
 

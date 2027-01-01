@@ -1,5 +1,5 @@
-import { TaskFailedError } from "./errors.js";
-import { type HttpResponse, REDACTED, isRecord, unexpectedAnswer } from "./http.js";
+import { type AkamaiFailure, TaskFailedError } from "./errors.js";
+import { type HttpResponse, REDACTED, isRecord, redact, unexpectedAnswer } from "./http.js";
 
 /** Whether a finished task was charged. */
 export interface Billing {
@@ -54,7 +54,12 @@ export function solutionOf(
   if (status === "failed") {
     const code = failureCode(body.error);
     if (code === undefined) throw unexpectedAnswer(response, secrets);
-    throw new TaskFailedError(taskId, code, billingOf(body.billing));
+    throw new TaskFailedError(
+      taskId,
+      redact(code, secrets),
+      billingOf(body.billing, secrets),
+      akamaiFailureOf(isRecord(body.error) ? body.error.akamai_failure : undefined, secrets),
+    );
   }
   if (status !== "completed" || typeof body.answer !== "string") {
     throw unexpectedAnswer(response, secrets);
@@ -71,7 +76,7 @@ export function solutionOf(
       typeof metadata.resp_key === "string" ? metadata.resp_key : undefined,
     requestId,
     metadata,
-    billing: billingOf(body.billing),
+    billing: billingOf(body.billing, secrets),
   };
   // Logging a Solution shows neither the answer, respKey nor the metadata.
   Object.defineProperty(solution, inspect, {
@@ -87,11 +92,30 @@ export function solutionOf(
   return solution;
 }
 
-function billingOf(value: unknown): Billing | undefined {
+function billingOf(value: unknown, secrets: readonly string[]): Billing | undefined {
   if (!isRecord(value) || typeof value.charged !== "boolean") return undefined;
   return typeof value.reason === "string"
-    ? { charged: value.charged, reason: value.reason }
+    ? { charged: value.charged, reason: redact(value.reason, secrets) }
     : { charged: value.charged };
+}
+
+export function akamaiFailureOf(
+  value: unknown,
+  secrets: readonly string[] = [],
+): AkamaiFailure | undefined {
+  if (
+    !isRecord(value) ||
+    typeof value.code !== "string" ||
+    typeof value.disposition !== "string" ||
+    typeof value.retryable !== "boolean"
+  ) {
+    return undefined;
+  }
+  return {
+    code: redact(value.code, secrets),
+    disposition: redact(value.disposition, secrets),
+    retryable: value.retryable,
+  };
 }
 
 // For CAPTCHA tasks error.code is solver_error and error.message the reason.

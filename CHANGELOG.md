@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0
+
+Akamai Web support.
+
+- Add `AkamaiFamily`, `AkamaiMaterial`, `AkamaiScriptUnit`,
+  `AkamaiSecCptChallenge`, `AkamaiXhrOverride`, `AkamaiWebParams`,
+  `AkamaiWebTask`, and `client.akamaiWeb()` for Akamai Web tasks
+  (`type: "akamai_web"`), supporting `sensor_v2`, `sensor_v3`, `sbsd`,
+  `interstitial`, and `sec_cpt` flows.
+- Add `AkamaiFailure` and `akamaiFailure` on `TaskFailedError` and `APIError`,
+  plus Akamai error codes (`missing_akamai_params`, `unsupported_flow_family`,
+  `akamai_not_configured`, `akamai_error`, `akamai_context_expired`,
+  `akamai_context_invalid`, `akamai_script_unavailable`, `runtime_failed`,
+  `solver_deadline_exceeded`).
+- Redact sensitive Akamai session cookies, `xhrOverrides`, `context`, and
+  `sec_cpt` inputs in errors.
+
 ## 0.3.1
 
 Release pipeline and provenance.

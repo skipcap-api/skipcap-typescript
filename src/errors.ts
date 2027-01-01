@@ -16,12 +16,20 @@ export class TimeoutError extends ConnectionError {
   override name = "TimeoutError";
 }
 
+/** Structured failure details for Akamai Web tasks. */
+export interface AkamaiFailure {
+  code: string;
+  disposition: string;
+  retryable: boolean;
+}
+
 export interface APIErrorInit {
   status: number;
   code: Code | undefined;
   message: string;
   requestId: string | undefined;
   body: unknown;
+  akamaiFailure?: AkamaiFailure | undefined;
 }
 
 /** The API answered with an error. */
@@ -31,6 +39,8 @@ export class APIError extends SkipCapError {
   readonly code: Code | undefined;
   /** The X-Request-ID of the answer; quote it when you contact support. */
   readonly requestId: string | undefined;
+  /** Structured Akamai failure details when present. */
+  readonly akamaiFailure: AkamaiFailure | undefined;
   /**
    * The parsed JSON of the answer, or its raw text when it is not JSON. Not
    * enumerable, so logging the error does not print it.
@@ -43,6 +53,7 @@ export class APIError extends SkipCapError {
     this.status = init.status;
     this.code = init.code;
     this.requestId = init.requestId;
+    this.akamaiFailure = init.akamaiFailure;
     Object.defineProperty(this, "body", { value: init.body, enumerable: false });
   }
 
@@ -95,12 +106,20 @@ export class TaskFailedError extends SkipCapError {
   readonly code: Code;
   /** Whether the task was charged; undefined when the API did not say. */
   readonly billing?: Billing;
+  /** Structured Akamai failure details when present. */
+  readonly akamaiFailure?: AkamaiFailure;
 
-  constructor(taskId: string, code: Code, billing?: Billing) {
+  constructor(
+    taskId: string,
+    code: Code,
+    billing?: Billing,
+    akamaiFailure?: AkamaiFailure,
+  ) {
     super(`Task ${taskId} failed: ${code}`);
     this.taskId = taskId;
     this.code = code;
     this.billing = billing;
+    this.akamaiFailure = akamaiFailure;
   }
 }
 

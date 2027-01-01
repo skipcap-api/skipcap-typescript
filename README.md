@@ -2,7 +2,7 @@
 
 The official TypeScript client of the [SkipCap](https://skipcap.io) API: image
 and text CAPTCHAs, image grids, reCAPTCHA v2 and v3, Cloudflare Turnstile,
-the Cloudflare challenge page, AWS WAF and hCaptcha.
+the Cloudflare challenge page, AWS WAF, hCaptcha and Akamai Web.
 
 - One call per CAPTCHA, no polling loop to write.
 - Typed results and errors with stable codes.
@@ -212,6 +212,29 @@ const solution = await client.hcaptcha({
   taskProxy: { type: "http", host: "203.0.113.7", port: 8080, login: "user", password: "pass" },
 });
 console.log(solution.answer, solution.userAgent, solution.respKey);
+```
+
+### Akamai Web
+
+Pass `pageUrl`, `userAgent`, `acceptLanguage`, `cookies` and `material`
+(`family`, `scriptUrl`, `script`, `scriptUnits`, `xhrOverrides`, or
+`secCptChallenge` and `secCptCookie` for `sec_cpt`). When `material.context`
+or `material.secCptChallenge` is set, a failed task is not sent again
+automatically.
+
+```ts
+const solution = await client.akamaiWeb({
+  pageUrl: "https://example.com/",
+  userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36",
+  acceptLanguage: "en-US,en;q=0.9",
+  material: {
+    family: "sensor_v3",
+    profile: "mac154",
+    scriptUrl: "https://example.com/sensor.js",
+    script: "window._example = 1;",
+  },
+});
+console.log(solution.answer);
 ```
 
 ### Any kind
@@ -441,7 +464,7 @@ const client = new SkipCap({
   timeout: 30, // seconds for a request that does not wait for an answer
   waitTimeout: 75, // seconds for a request that waits for an answer
   // seconds for a whole call: solve() of image, text and grid; solve() of
-  // reCAPTCHA, Turnstile, AWS WAF and hCaptcha and wait() without interval; wait() with interval
+  // reCAPTCHA, Turnstile, AWS WAF, hCaptcha and Akamai Web and wait() without interval; wait() with interval
   deadlines: { image: 70, token: 300, poll: 180 },
 });
 ```
@@ -454,7 +477,7 @@ const client = new SkipCap({
 | `timeout` | 30 s | one request that does not wait for an answer |
 | `waitTimeout` | 75 s | one `solve` request, or `result` with `wait`; 10 s at least, keep it at 65–75 s |
 | `deadlines.image` | 70 s | a whole `solve` call of image, text or grid |
-| `deadlines.token` | 300 s | a whole `solve` call of reCAPTCHA, Turnstile, AWS WAF or hCaptcha, and `wait` without `interval` |
+| `deadlines.token` | 300 s | a whole `solve` call of reCAPTCHA, Turnstile, AWS WAF, hCaptcha or Akamai Web, and `wait` without `interval` |
 | `deadlines.poll` | 180 s | a whole `wait` call with `interval` |
 | `attempts` | 2 | tasks `solve` creates at most after a failed one; 1 turns it off |
 | `idempotency` | `true` | send an `Idempotency-Key` with `solve` and `submit` |

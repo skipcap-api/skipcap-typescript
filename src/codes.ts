@@ -32,6 +32,8 @@ export const ERROR_CODES = [
   "invalid_idempotency_key",
   "idempotency_conflict",
   "invalid_report_result",
+  "missing_akamai_params",
+  "unsupported_flow_family",
   "ERROR_RECAPTCHA_PARAMS",
   "ERROR_TURNSTILE_PARAMS",
 
@@ -44,6 +46,12 @@ export const ERROR_CODES = [
   "ERROR_TURNSTILE_CHALLENGE_PARAMS_REQUIRED",
   "task_not_completed",
   "report_window_expired",
+  "akamai_error",
+  "akamai_context_expired",
+  "akamai_context_invalid",
+  "akamai_script_unavailable",
+  "runtime_failed",
+  "solver_deadline_exceeded",
 
   "quota_exceeded",
   "insufficient_balance",
@@ -58,6 +66,7 @@ export const ERROR_CODES = [
   "turnstile_not_configured",
   "aws_waf_not_configured",
   "hcaptcha_not_configured",
+  "akamai_not_configured",
   "ERROR_NO_SLOT_AVAILABLE",
   "ERROR_INTERNAL_ERROR",
   "idempotency_unavailable",
@@ -84,6 +93,8 @@ export const RESEND_CODES = codes(
   "ERROR_TURNSTILE_TIMEOUT",
   "ERROR_INTERNAL_ERROR",
   "ERROR_NO_SLOT_AVAILABLE",
+  "runtime_failed",
+  "solver_deadline_exceeded",
 );
 
 /**

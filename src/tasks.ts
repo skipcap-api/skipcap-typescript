@@ -117,6 +117,74 @@ export interface HCaptchaParams {
 
 export type HCaptchaTask = { type: "hcaptcha" } & HCaptchaParams;
 
+export type AkamaiFamily =
+  | "sensor_v2"
+  | "sensor_v3"
+  | "sbsd"
+  | "interstitial"
+  | "sec_cpt"
+  | (string & {});
+
+export interface AkamaiScriptUnit {
+  src: string;
+  code: string;
+}
+
+export interface AkamaiXhrOverride {
+  urlContains: string;
+  status: number;
+  body: string;
+  contentType?: string;
+}
+
+export interface AkamaiSecCptChallenge {
+  token: string;
+  timestamp: number;
+  nonce: string;
+  difficulty: number;
+  count: number;
+  timeoutMs?: number;
+  durationSec?: number;
+  cpu?: boolean;
+}
+
+export interface AkamaiMaterial {
+  family: AkamaiFamily;
+  profile?: string;
+  scriptUrl?: string;
+  clientIp?: string;
+  /** Empty string explicitly signals cookie removal; undefined omits the field. */
+  abck?: string;
+  /** Empty string explicitly signals cookie removal; undefined omits the field. */
+  bmsz?: string;
+  /** Empty string explicitly signals cookie removal; undefined omits the field. */
+  sbsdO?: string;
+  /** Empty string explicitly signals clearing the value; undefined omits the field. */
+  uuid?: string;
+  script?: string;
+  scriptHash?: string;
+  context?: string;
+  scriptUnits?: readonly AkamaiScriptUnit[];
+  xhrOverrides?: readonly AkamaiXhrOverride[];
+  secCptChallenge?: AkamaiSecCptChallenge;
+  secCptCookie?: string;
+  timerTicks?: number;
+  mouseRounds?: number;
+  interactionRounds?: number;
+  captureAuxXhr?: boolean;
+  emitJudgeProbe?: boolean;
+}
+
+export interface AkamaiWebParams {
+  pageUrl?: string;
+  userAgent?: string;
+  acceptLanguage?: string;
+  cookies?: Readonly<Record<string, string>>;
+  material: AkamaiMaterial;
+}
+
+export type AkamaiWebTask = { type: "akamai_web" } & AkamaiWebParams;
+
 export type Task =
   | ({ type: "image" } & ImageParams)
   | ({ type: "text" } & TextParams)
@@ -125,7 +193,8 @@ export type Task =
   | ({ type: "recaptcha_v3" } & RecaptchaV3Params)
   | ({ type: "turnstile" } & TurnstileParams)
   | AwsWafTask
-  | HCaptchaTask;
+  | HCaptchaTask
+  | AkamaiWebTask;
 
 export type TaskType = Task["type"];
 
@@ -138,6 +207,7 @@ export const TASK_TYPES: readonly TaskType[] = [
   "turnstile",
   "aws_waf",
   "hcaptcha",
+  "akamai_web",
 ];
 
 export type WireTask = Record<string, unknown>;
@@ -261,13 +331,227 @@ export async function toWire(task: Task, signal?: AbortSignal): Promise<WireTask
         },
       );
     }
+    case "akamai_web":
+      return akamaiWebWire(task);
     default:
       throw new TypeError(`Unknown task type: ${String(unknownType(task))}`);
   }
 }
 
+function compactObject(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined),
+  );
+}
+
+function plainObject(name: string, value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError(`${name} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function optionalPreservedString(name: string, value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") {
+    throw new TypeError(`${name} must be a string`);
+  }
+  return value;
+}
+
+function optionalBool(name: string, value: boolean | undefined): boolean | undefined {
+  if (value !== undefined && typeof value !== "boolean") {
+    throw new TypeError(`${name} must be a boolean`);
+  }
+  return value;
+}
+
+function akamaiWebWire(task: AkamaiWebParams): WireTask {
+  plainObject("material", task.material);
+  const m = task.material;
+  if (typeof m.family !== "string" || m.family.trim() === "") {
+    throw new TypeError("material.family must be a non-empty string");
+  }
+  const family = m.family.trim();
+  if (task.pageUrl !== undefined && typeof task.pageUrl !== "string") {
+    throw new TypeError("pageUrl must be a string");
+  }
+  const pageUrl = task.pageUrl?.trim() ?? "";
+  if (family !== "sec_cpt" && pageUrl === "") {
+    throw new TypeError("pageUrl must be a non-empty string");
+  }
+  if (m.timerTicks !== undefined) integer("material.timerTicks", m.timerTicks, 0);
+  if (m.mouseRounds !== undefined) integer("material.mouseRounds", m.mouseRounds, 0);
+  if (m.interactionRounds !== undefined) {
+    integer("material.interactionRounds", m.interactionRounds, 0);
+  }
+  let scriptUnits: Array<{ src: string; code: string }> | undefined;
+  if (m.scriptUnits !== undefined) {
+    if (!Array.isArray(m.scriptUnits)) {
+      throw new TypeError("material.scriptUnits must be an array");
+    }
+    if (m.scriptUnits.length > 32) {
+      throw new RangeError("material.scriptUnits allows at most 32 items");
+    }
+    if (m.scriptUnits.length > 0) {
+      scriptUnits = m.scriptUnits.map((unit, i) => {
+        plainObject(`material.scriptUnits[${i}]`, unit);
+        if (typeof unit.src !== "string") {
+          throw new TypeError(`material.scriptUnits[${i}].src must be a string`);
+        }
+        if (typeof unit.code !== "string" || unit.code.trim() === "") {
+          throw new TypeError(`material.scriptUnits[${i}].code must be a non-empty string`);
+        }
+        return { src: unit.src.trim(), code: unit.code };
+      });
+    }
+  }
+  let xhrOverrides: Array<Record<string, unknown>> | undefined;
+  if (m.xhrOverrides !== undefined) {
+    if (!Array.isArray(m.xhrOverrides)) {
+      throw new TypeError("material.xhrOverrides must be an array");
+    }
+    if (m.xhrOverrides.length > 32) {
+      throw new RangeError("material.xhrOverrides allows at most 32 items");
+    }
+    if (m.xhrOverrides.length > 0) {
+      xhrOverrides = m.xhrOverrides.map((ov, i) => {
+        plainObject(`material.xhrOverrides[${i}]`, ov);
+        if (typeof ov.urlContains !== "string" || ov.urlContains.trim() === "") {
+          throw new TypeError(`material.xhrOverrides[${i}].urlContains must be a non-empty string`);
+        }
+        const status = integer(`material.xhrOverrides[${i}].status`, ov.status, 100, 599);
+        if (typeof ov.body !== "string") {
+          throw new TypeError(`material.xhrOverrides[${i}].body must be a string`);
+        }
+        return compactObject({
+          url_contains: ov.urlContains.trim(),
+          status,
+          body: ov.body,
+          content_type: trimmed(`material.xhrOverrides[${i}].contentType`, ov.contentType),
+        });
+      });
+    }
+  }
+  let secCptChallenge: Record<string, unknown> | undefined;
+  if (m.secCptChallenge !== undefined) {
+    const ch = m.secCptChallenge;
+    plainObject("material.secCptChallenge", ch);
+    if (typeof ch.token !== "string" || ch.token.trim() === "") {
+      throw new TypeError("material.secCptChallenge.token must be a non-empty string");
+    }
+    const timestamp = integer("material.secCptChallenge.timestamp", ch.timestamp, 1);
+    if (typeof ch.nonce !== "string" || ch.nonce.trim() === "") {
+      throw new TypeError("material.secCptChallenge.nonce must be a non-empty string");
+    }
+    const difficulty = integer("material.secCptChallenge.difficulty", ch.difficulty, 1, 50000);
+    const count = integer("material.secCptChallenge.count", ch.count, 1, 4);
+    const timeoutMs =
+      ch.timeoutMs === undefined
+        ? undefined
+        : integer("material.secCptChallenge.timeoutMs", ch.timeoutMs, 0, 5000);
+    const durationSec =
+      ch.durationSec === undefined
+        ? undefined
+        : integer("material.secCptChallenge.durationSec", ch.durationSec, 0, 30);
+    const cpu = optionalBool("material.secCptChallenge.cpu", ch.cpu);
+    secCptChallenge = compactObject({
+      token: ch.token.trim(),
+      timestamp,
+      nonce: ch.nonce.trim(),
+      difficulty,
+      count,
+      timeout_ms: timeoutMs,
+      duration_sec: durationSec,
+      cpu,
+    });
+  }
+  const secCptCookie = trimmed("material.secCptCookie", m.secCptCookie);
+  if (family === "sec_cpt" && (secCptChallenge === undefined || secCptCookie === undefined)) {
+    throw new TypeError("sec_cpt family requires secCptChallenge and secCptCookie");
+  }
+  let cookies: Record<string, string> | undefined;
+  if (task.cookies !== undefined) {
+    const obj = plainObject("cookies", task.cookies);
+    const clean: Record<string, string> = {};
+    for (const [key, value] of Object.entries(obj)) {
+      if (typeof value !== "string") {
+        throw new TypeError(`cookies[${key}] must be a string`);
+      }
+      const k = key.trim();
+      if (k !== "") clean[k] = value;
+    }
+    if (Object.keys(clean).length > 0) cookies = clean;
+  }
+  const material = compactObject({
+    family,
+    profile: trimmed("material.profile", m.profile),
+    script_url: trimmed("material.scriptUrl", m.scriptUrl),
+    client_ip: trimmed("material.clientIp", m.clientIp),
+    abck: optionalPreservedString("material.abck", m.abck),
+    bmsz: optionalPreservedString("material.bmsz", m.bmsz),
+    sbsd_o: optionalPreservedString("material.sbsdO", m.sbsdO),
+    uuid: optionalPreservedString("material.uuid", m.uuid),
+    script: optionalPreservedString("material.script", m.script),
+    script_hash: trimmed("material.scriptHash", m.scriptHash),
+    context: trimmed("material.context", m.context),
+    script_units: scriptUnits,
+    xhr_overrides: xhrOverrides,
+    sec_cpt_challenge: secCptChallenge,
+    sec_cpt_cookie: secCptCookie,
+    timer_ticks: m.timerTicks,
+    mouse_rounds: m.mouseRounds,
+    interaction_rounds: m.interactionRounds,
+    capture_aux_xhr: optionalBool("material.captureAuxXhr", m.captureAuxXhr),
+    emit_judge_probe: optionalBool("material.emitJudgeProbe", m.emitJudgeProbe),
+  });
+  return compactObject({
+    type: "akamai_web",
+    page_url: pageUrl === "" ? undefined : pageUrl,
+    user_agent: trimmed("userAgent", task.userAgent),
+    accept_language: trimmed("acceptLanguage", task.acceptLanguage),
+    cookies,
+    material,
+  });
+}
+
+function pushTrimmedSecret(secrets: string[], value: unknown): void {
+  if (typeof value !== "string" || value === "") return;
+  secrets.push(value);
+  const trimmedValue = value.trim();
+  if (trimmedValue !== "" && trimmedValue !== value) {
+    secrets.push(trimmedValue);
+  }
+}
+
 /** Values of the task that must never appear in an error. */
 export function secretsOf(task: Task): string[] {
+  if (task.type === "akamai_web") {
+    const secrets: string[] = [];
+    if (task.cookies !== undefined) {
+      for (const value of Object.values(task.cookies)) {
+        if (typeof value === "string" && value !== "") secrets.push(value);
+      }
+    }
+    const m = task.material;
+    if (typeof m === "object" && m !== null) {
+      for (const value of [m.abck, m.bmsz, m.sbsdO, m.uuid]) {
+        if (typeof value === "string" && value !== "") secrets.push(value);
+      }
+      pushTrimmedSecret(secrets, m.context);
+      pushTrimmedSecret(secrets, m.secCptCookie);
+      if (m.secCptChallenge !== undefined && m.secCptChallenge !== null) {
+        pushTrimmedSecret(secrets, m.secCptChallenge.token);
+        pushTrimmedSecret(secrets, m.secCptChallenge.nonce);
+      }
+      if (Array.isArray(m.xhrOverrides)) {
+        for (const ov of m.xhrOverrides) {
+          pushTrimmedSecret(secrets, ov?.urlContains);
+        }
+      }
+    }
+    return secrets;
+  }
   if (
     task.type !== "recaptcha_v2" &&
     task.type !== "turnstile" &&
@@ -317,6 +601,12 @@ export function isChallengePage(task: Task): boolean {
       trimmed("key", task.key) !== undefined ||
       trimmed("iv", task.iv) !== undefined ||
       trimmed("context", task.context) !== undefined
+    );
+  }
+  if (task.type === "akamai_web") {
+    return (
+      trimmed("context", task.material.context) !== undefined ||
+      task.material.secCptChallenge !== undefined
     );
   }
   return false;

@@ -1,6 +1,8 @@
+import { akamaiFailureOf } from "./answers.js";
 import { NOT_CREATED_CODES, POLL_AGAIN_CODES } from "./codes.js";
 import {
   APIError,
+  type AkamaiFailure,
   ConnectionError,
   DeadlineExceededError,
   InsufficientBalanceError,
@@ -353,15 +355,20 @@ async function attempt(
     return { response: { status, body, requestId } };
   }
 
-  const fields = errorFields(body, text);
+  const fields = errorFields(body, text, secrets);
   const message = fields.message;
-  const code = fields.code ?? (status === 402 ? "insufficient_balance" : undefined);
+  const rawCode = fields.code ?? (status === 402 ? "insufficient_balance" : undefined);
+  const code = rawCode === undefined ? undefined : redact(rawCode, secrets);
+  const safeRequestId = requestId === undefined ? undefined : redact(requestId, secrets);
+  const redactedBody = redact(body ?? text, secrets);
+  const redactedFields = errorFields(redactedBody, redact(text, secrets), secrets);
   const error = apiError({
     status,
     code,
     message: redact(message ?? `HTTP ${status}`, secrets),
-    requestId,
-    body: redact(body ?? text, secrets),
+    requestId: safeRequestId,
+    body: redactedBody,
+    akamaiFailure: redactedFields.akamaiFailure ?? fields.akamaiFailure,
   });
   const retryAfter = parseRetryAfter(responseHeaders.get("Retry-After"));
   const pause =
@@ -393,7 +400,8 @@ export function unexpectedAnswer(
     status: response.status,
     code: undefined,
     message: "unexpected response",
-    requestId: response.requestId,
+    requestId:
+      response.requestId === undefined ? undefined : redact(response.requestId, secrets),
     body: redact(body, secrets),
   });
 }
@@ -412,9 +420,11 @@ function canRetry(
 }
 
 // Shorter values are not secrets worth hiding in arbitrary text, and hiding
-// them would garble prose. Explicit JSON credential fields redact exact matches
-// regardless of length.
+// them would garble prose. Explicit JSON credential fields, URL userinfo, and
+// Bearer headers still redact regardless of length.
 const MIN_SECRET = 8;
+const URL_USERINFO_RE = /\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/\s?#\\"']+)@/g;
+const BEARER_TOKEN_RE = /(\bBearer\s+)([^\s"',;}\]]+)/gi;
 const SENSITIVE_CREDENTIAL_FIELDS = new Set([
   "password",
   "proxy_password",
@@ -424,13 +434,23 @@ const SENSITIVE_CREDENTIAL_FIELDS = new Set([
   "proxylogin",
 ]);
 
+function redactString(text: string, hidden: readonly string[]): string {
+  let out = text
+    .replace(URL_USERINFO_RE, `$1${REDACTED}@`)
+    .replace(BEARER_TOKEN_RE, `$1${REDACTED}`);
+  for (const secret of hidden) {
+    out = out.split(secret).join(REDACTED);
+  }
+  return out;
+}
+
 function redactInner(
   value: unknown,
   hidden: readonly string[],
   exactFieldSecrets: ReadonlySet<string>,
 ): unknown {
   if (typeof value === "string") {
-    return hidden.reduce((text, secret) => text.split(secret).join(REDACTED), value);
+    return redactString(value, hidden);
   }
   if (Array.isArray(value)) return value.map((v) => redactInner(v, hidden, exactFieldSecrets));
   if (isRecord(value)) {
@@ -451,11 +471,27 @@ function redactInner(
   return value;
 }
 
+function safeEncodeURIComponent(value: string): string | undefined {
+  try {
+    return encodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
+}
+
 // Every secret in strings of `value` becomes REDACTED; task_id stays as it
 // is, the SDK reads it.
 export function redact<T>(value: T, secrets: readonly string[]): T;
 export function redact(value: unknown, secrets: readonly string[]): unknown {
-  const hidden = secrets.filter((s) => [...s].length >= MIN_SECRET);
+  const hiddenSet = new Set<string>();
+  for (const s of secrets) {
+    if ([...s].length >= MIN_SECRET) {
+      hiddenSet.add(s);
+      const encoded = safeEncodeURIComponent(s);
+      if (encoded !== undefined && encoded !== s) hiddenSet.add(encoded);
+    }
+  }
+  const hidden = Array.from(hiddenSet).sort((a, b) => b.length - a.length);
   const exactFieldSecrets = new Set(secrets.filter((s) => s.length > 0));
   return redactInner(value, hidden, exactFieldSecrets);
 }
@@ -495,22 +531,34 @@ function parseJSON(text: string): unknown {
 function errorFields(
   body: unknown,
   text: string,
-): { code: string | undefined; message: string | undefined } {
+  secrets: readonly string[] = [],
+): {
+  code: string | undefined;
+  message: string | undefined;
+  akamaiFailure: AkamaiFailure | undefined;
+} {
   if (isRecord(body)) {
     const error = body.error;
     if (isRecord(error)) {
       return {
         code: typeof error.code === "string" ? error.code : undefined,
         message: typeof error.message === "string" ? error.message : undefined,
+        akamaiFailure: akamaiFailureOf(error.akamai_failure, secrets),
       };
     }
     if (body.status === 0 && typeof body.request === "string") {
-      return { code: body.request, message: body.request };
+      return {
+        code: body.request,
+        message: body.request,
+        akamaiFailure: undefined,
+      };
     }
   }
   const plain = text.trim();
-  if (plain === "ERROR_RATE_LIMIT") return { code: plain, message: plain };
-  return { code: undefined, message: undefined };
+  if (plain === "ERROR_RATE_LIMIT") {
+    return { code: plain, message: plain, akamaiFailure: undefined };
+  }
+  return { code: undefined, message: undefined, akamaiFailure: undefined };
 }
 
 // Seconds; below 0 counts as 0, anything else that is not a number as absent.

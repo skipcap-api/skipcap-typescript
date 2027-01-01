@@ -59,7 +59,7 @@ test("200 completed gives a Solution in one request", async () => {
     options: { case_sensitive: true, numeric: 4 },
   });
   assert.match(call?.headers.get("Idempotency-Key") ?? "", UUID);
-  assert.equal(call?.headers.get("User-Agent"), "skipcap-typescript/0.3.1");
+  assert.equal(call?.headers.get("User-Agent"), "skipcap-typescript/0.4.0");
   assert.equal(call?.headers.get("X-Request-ID"), null);
 });
 
